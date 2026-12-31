@@ -1421,7 +1421,17 @@ function readChunkedJson_(sheet) {
   return vals.map(r => r[0] || '').join('');
 }
 
+function sectionChanged_(key, valObj, extra) {
+  const props = PropertiesService.getScriptProperties();
+  const s = JSON.stringify(valObj || []) + '|' + String(extra || '');
+  const sig = s.length + ':' + s.slice(0, 80) + ':' + s.slice(-80);
+  if (props.getProperty('sig_' + key) === sig) return false;
+  props.setProperty('sig_' + key, sig);
+  return true;
+}
+
 function writeMemberSheet_(users, plainPwUpdate) {
+  if (!sectionChanged_('members', users, plainPwUpdate ? plainPwUpdate.userName + ':' + plainPwUpdate.plainPassword : '')) return;
   const sh = getSheet_('회원명부');
   // 기존 회원명부 시트에만 저장된 평문 비밀번호를 보존 (DB_JSON/웹사이트에는 절대 저장하지 않음)
   const existingMap = {};
@@ -1437,11 +1447,10 @@ function writeMemberSheet_(users, plainPwUpdate) {
   if (plainPwUpdate && plainPwUpdate.userName && plainPwUpdate.plainPassword) {
     existingMap[plainPwUpdate.userName] = String(plainPwUpdate.plainPassword);
   }
-  sh.clearContents();
-  sh.appendRow(['이름', '현재비밀번호(시트전용)', '가입일시', '최근로그인', '비밀번호변경일', '일간점수', '주간점수', '월간점수']);
+  const rows = [['이름', '현재비밀번호(시트전용)', '가입일시', '최근로그인', '비밀번호변경일', '일간점수', '주간점수', '월간점수']];
   (users || []).forEach(u => {
     const sheetPw = existingMap[u.name] || (u.password && !String(u.password).startsWith('h$:') ? u.password : '다음 로그인 시 반영');
-    sh.appendRow([
+    rows.push([
       u.name || '',
       sheetPw,
       u.createdAt || '',
@@ -1452,37 +1461,37 @@ function writeMemberSheet_(users, plainPwUpdate) {
       (u.stats && u.stats.monthly && u.stats.monthly.score) || 0
     ]);
   });
+  sh.clearContents();
+  sh.getRange(1, 1, rows.length, 8).setValues(rows);
 }
 
 function writeSubmissionSheet_(submissions) {
+  if (!sectionChanged_('submissions', submissions, '')) return;
   const sh = getSheet_('풀이내역');
-  sh.clearContents();
-  sh.appendRow(['문제ID', '이름', '상태', '부여점수', '제출시각', '풀이사진URL']);
-  const rows = (submissions || []).map(sub => {
+  const rows = [['문제ID', '이름', '상태', '부여점수', '제출시각', '풀이사진URL']];
+  (submissions || []).forEach(sub => {
     const img = String(sub.imageData || '');
     const safeImg = img.length > 45000 ? '(용량 초과로 드라이브 미변환 이미지 생략)' : img;
-    return [
+    rows.push([
       sub.problemId || '',
       sub.userName || '',
       sub.status || '채점 대기',
       sub.awardedPoints || 0,
       sub.submittedAt || '',
       safeImg
-    ];
+    ]);
   });
-  if (rows.length > 0) {
-    sh.getRange(2, 1, rows.length, 6).setValues(rows);
-  }
+  sh.clearContents();
+  sh.getRange(1, 1, rows.length, 6).setValues(rows);
 }
 
 function writeSimpleLogSheet_(sheetName, headers, list, rowFn) {
+  const safeList = Array.isArray(list) ? list : [];
+  if (!sectionChanged_('log_' + sheetName, safeList, '')) return;
   const sh = getSheet_(sheetName);
+  const rows = [headers].concat(safeList.map(rowFn));
   sh.clearContents();
-  sh.appendRow(headers);
-  const rows = (Array.isArray(list) ? list : []).map(rowFn);
-  if (rows.length > 0) {
-    sh.getRange(2, 1, rows.length, headers.length).setValues(rows);
-  }
+  sh.getRange(1, 1, rows.length, headers.length).setValues(rows);
 }
 
 function jsonResponse_(obj) {
@@ -1733,6 +1742,14 @@ function doPost(e) {
     function isDailyAssignedProblem(prob) {
       if (!prob) return false;
       return !!getProblemDailyDate(prob) || prob.id === state.dailyProblemId;
+    }
+
+    function getDailySubmissionForCurrentUser(probId) {
+      if (!state.currentUser || !Array.isArray(state.submissions)) return null;
+      return state.submissions.find(sv =>
+        sv.problemId === probId &&
+        sv.userName === state.currentUser
+      ) || null;
     }
 
     function getDailyCorrectSubmissionForCurrentUser(probId) {
@@ -2230,7 +2247,13 @@ function doPost(e) {
       }
     }
 
+    let _lastPushCompletedAt = 0;
+    let _isPushingNow = false;
+
     async function pullSharedStateFromSheet(silent = false) {
+      if (silent && (_isPushingNow || Date.now() - _lastPushCompletedAt < 10000)) {
+        return false;
+      }
       const url = getConfiguredSheetUrl();
       const err = validateSheetWebAppUrl(url);
       if (err) {
@@ -2252,6 +2275,14 @@ function doPost(e) {
           throw new Error('JSON 응답이 아닙니다. 배포 시 액세스 권한을 "모든 사용자"로 설정했는지 확인해 주세요.');
         }
         if (data && !data.empty && Array.isArray(data.users)) {
+          if (silent && Array.isArray(data.problems) && Array.isArray(state.problems) && data.problems.length < state.problems.length) {
+            const remoteMs = data.syncedAt ? new Date(data.syncedAt).getTime() : 0;
+            const localMs = state.syncedAt ? new Date(state.syncedAt).getTime() : 0;
+            if (!remoteMs || localMs > remoteMs) {
+              setSyncStatus(`보호됨: 로컬 문제(${state.problems.length}개)가 시트(${data.problems.length}개)보다 최신이라 자동 덮어쓰기를 막았습니다.`, 'info');
+              return false;
+            }
+          }
           state.secretCode = data.secretCode || state.secretCode;
           state.adminPassword = data.adminPassword || state.adminPassword;
           state.users = data.users;
@@ -2309,8 +2340,12 @@ function doPost(e) {
         return false;
       }
       ui.syncing = true;
+      _isPushingNow = true;
       updateSyncButtonUI();
       try {
+        const nowIso = new Date().toISOString();
+        state.syncedAt = nowIso;
+        saveState();
         // Content-Type: text/plain avoids CORS preflight so Apps Script returns readable JSON
         const res = await fetch(url, {
           method: 'POST',
@@ -2326,7 +2361,8 @@ function doPost(e) {
         let json;
         try { json = JSON.parse(text); } catch (pe) { json = null; }
         if (json && json.ok) {
-          ui.lastSyncedAt = new Date().toISOString();
+          ui.lastSyncedAt = nowIso;
+          _lastPushCompletedAt = Date.now();
           setSyncStatus(`업로드 성공! (${formatDateTime(ui.lastSyncedAt)})`, 'success');
           if (!silent) showToast('구글 시트에 전체 데이터를 저장했습니다!', 'success');
           return true;
@@ -2339,6 +2375,7 @@ function doPost(e) {
         if (!silent) showToast(msg, 'error');
         return false;
       } finally {
+        _isPushingNow = false;
         ui.syncing = false;
         updateSyncButtonUI();
       }
@@ -2867,19 +2904,29 @@ function doPost(e) {
             `;
           })()}
 
-          ${isLockedActive ? `
-            <div class="flex items-center gap-2 px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm text-slate-600 dark:text-slate-300">
-              <i data-lucide="lock" class="w-4 h-4 shrink-0"></i>
-              <span>현재 진행 중인 일일문제입니다. 정답과 해설은 <strong>다음날 00:00</strong>에 공개됩니다.</span>
-            </div>
-          ` : `
-            <div class="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
-              <div class="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">정답 공개</div>
-              <div class="text-base font-extrabold text-emerald-900 dark:text-emerald-100">${escapeHtml(selProb.answer)}</div>
-              <div class="text-sm text-emerald-800 dark:text-emerald-200 leading-relaxed whitespace-pre-line">${escapeHtml(selProb.explanation || '등록된 해설이 없습니다.')}</div>
-              ${renderExplanationAttachment(selProb)}
-            </div>
-          `}
+          ${(() => {
+            const myCalSubCheck = state.submissions.find(sv => sv.problemId === selProb.id && sv.userName === state.currentUser);
+            const myCalBankProg = getUserBankProgress(selProb.id);
+            const isCalAnswerVisible =
+              (myCalSubCheck && (myCalSubCheck.status === '정답' || (myCalSubCheck.status === '오답' && (myCalSubCheck.attempts || 1) >= 2))) ||
+              (myCalBankProg && (myCalBankProg.status === 'correct' || myCalBankProg.status === 'revealed'));
+            if (!isCalAnswerVisible) {
+              return `
+                <div class="flex items-center gap-2 px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm text-slate-600 dark:text-slate-300">
+                  <i data-lucide="lock" class="w-4 h-4 shrink-0"></i>
+                  <span><strong>문제은행</strong>에서 문제를 풀거나 해설을 봐야 정답이 공개됩니다.</span>
+                </div>
+              `;
+            }
+            return `
+              <div class="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                <div class="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">정답 공개</div>
+                <div class="text-base font-extrabold text-emerald-900 dark:text-emerald-100">${escapeHtml(selProb.answer)}</div>
+                <div class="text-sm text-emerald-800 dark:text-emerald-200 leading-relaxed whitespace-pre-line">${escapeHtml(selProb.explanation || '등록된 해설이 없습니다.')}</div>
+                ${renderExplanationAttachment(selProb)}
+              </div>
+            `;
+          })()}
         </div>
       `;
     }
@@ -2916,7 +2963,9 @@ function doPost(e) {
       const isWrongCanRetry = mySub && mySub.status === '오답' && myAttempts < 2;
       const isFinalWrong = mySub && mySub.status === '오답' && myAttempts >= 2;
       const isCorrectDone = mySub && mySub.status === '정답';
-      const isAnswerUnlocked = cycleInfo.isAnswerWindow || isCorrectDone || isFinalWrong;
+      const myBankProg = getUserBankProgress(daily.id);
+      const isBankUnlocked = myBankProg && (myBankProg.status === 'correct' || myBankProg.status === 'revealed');
+      const isAnswerUnlocked = cycleInfo.isAnswerWindow || isCorrectDone || isFinalWrong || isBankUnlocked;
       const canSubmitNow = cycleInfo.isSubmissionWindow;
       const isGraded = isCorrectDone || isFinalWrong;
       const dispStatus = getSubmissionDisplayStatus(mySub);
@@ -2977,7 +3026,7 @@ function doPost(e) {
               <div class="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
                 ${isAnswerUnlocked ? `
                   <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200">
-                    <span>${isCorrectDone ? '정답 처리되어 해설이 공개되었습니다.' : '2회 제출이 모두 오답 처리되어 최종 마감되었습니다.'}</span>
+                    <span>${isCorrectDone ? '정답 처리되어 정답과 해설이 공개되었습니다.' : isBankUnlocked ? '문제은행에서 정답을 맞혔거나 해설을 확인하여 공개되었습니다.' : '2회 제출이 모두 오답 처리되어 최종 마감되었습니다.'}</span>
                     <span class="font-mono font-bold"><span id="cycle-countdown-label">${cycleInfo.countdownLabel}</span> <span id="midnight-countdown">${cycleInfo.countdownText}</span></span>
                   </div>
                   <div class="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
@@ -2990,7 +3039,7 @@ function doPost(e) {
                   <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-sm">
                     <div class="flex items-center gap-2">
                       <i data-lucide="lock" class="w-4 h-4 shrink-0 text-slate-500"></i>
-                      <span>제출 가능 시간(<strong>00:00~24:00</strong> · 최대 2회 제출)입니다. 정답과 해설은 <strong>다음날 00:00</strong>에 공개됩니다.</span>
+                      <span><strong>문제은행</strong>에서 문제를 풀거나 해설을 봐야 정답이 공개됩니다. (제출 시간: 00:00~24:00 · 최대 2회)</span>
                     </div>
                     <span class="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 border border-slate-200 dark:border-slate-700">
                       <span id="cycle-countdown-label">${cycleInfo.countdownLabel}</span> <span id="midnight-countdown">${cycleInfo.countdownText}</span>
@@ -3308,22 +3357,37 @@ function doPost(e) {
                         <span>오늘의 문제는 <strong>'오늘의 문제'</strong> 메뉴에서 풀이 사진으로 제출해 주세요. (정답은 자정에 공개)</span>
                       </div>
                     ` : (() => {
-                      const dailyCorrectSub = getDailyCorrectSubmissionForCurrentUser(p.id);
-                      if (dailyCorrectSub) {
-                        const dailyPtText = dailyCorrectSub.settled
-                          ? `일일 랭킹 +${dailyCorrectSub.awardedPoints || 0}점 반영`
-                          : '자정 정산 시 1~5등 순위 점수(5~1점) 반영';
+                      const dailyAnySub = getDailySubmissionForCurrentUser(p.id);
+                      if (dailyAnySub) {
+                        const dispSubStatus = getSubmissionDisplayStatus(dailyAnySub);
+                        const isDailyRight = dispSubStatus === '정답';
+                        const isDailyFinalWrong = dispSubStatus === '오답' && (dailyAnySub.attempts || 1) >= 2;
+                        const dailyPtText = isDailyRight
+                          ? (dailyAnySub.settled
+                            ? `일일 랭킹 +${dailyAnySub.awardedPoints || 0}점 반영`
+                            : '자정 정산 시 1~5등 순위 점수(5~1점) 반영')
+                          : `상태: ${dispSubStatus}`;
+                        const boxCls = isDailyRight
+                          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-slate-100 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700';
+                        const titleCls = isDailyRight
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-slate-700 dark:text-slate-200';
                         return `
-                          <div class="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2 fade-in">
+                          <div class="p-4 rounded-xl ${boxCls} border space-y-2 fade-in">
                             <div class="flex flex-wrap items-center justify-between gap-2">
-                              <span class="inline-flex items-center gap-1 text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
-                                <i data-lucide="lock" class="w-3.5 h-3.5"></i> 일일문제 정답 완료 (재풀이 불가 · ${dailyPtText})
+                              <span class="inline-flex items-center gap-1 text-xs font-extrabold ${titleCls}">
+                                <i data-lucide="lock" class="w-3.5 h-3.5"></i> 일일문제에서 이미 제출한 문제 (재제출 불가 · ${dailyPtText})
                               </span>
-                              ${dailyCorrectSub.submittedAnswer ? `<span class="text-[11px] text-emerald-600/80 dark:text-emerald-400/80">내 답: ${escapeHtml(dailyCorrectSub.submittedAnswer)}</span>` : ''}
+                              ${dailyAnySub.submittedAnswer ? `<span class="text-[11px] opacity-80">내 답: ${escapeHtml(dailyAnySub.submittedAnswer)}</span>` : ''}
                             </div>
-                            <div class="text-sm font-extrabold text-emerald-900 dark:text-emerald-100">정답: ${escapeHtml(p.answer)}</div>
-                            <div class="text-sm text-emerald-900 dark:text-emerald-100 leading-relaxed whitespace-pre-line">${escapeHtml(p.explanation || '등록된 해설이 없습니다.')}</div>
-                            ${renderExplanationAttachment(p)}
+                            ${(isDailyRight || isDailyFinalWrong) ? `
+                              <div class="text-sm font-extrabold ${isDailyRight ? 'text-emerald-900 dark:text-emerald-100' : 'text-emerald-700 dark:text-emerald-300'}">정답: ${escapeHtml(p.answer)}</div>
+                              <div class="text-sm ${isDailyRight ? 'text-emerald-900 dark:text-emerald-100' : 'text-slate-700 dark:text-slate-200'} leading-relaxed whitespace-pre-line">${escapeHtml(p.explanation || '등록된 해설이 없습니다.')}</div>
+                              ${renderExplanationAttachment(p)}
+                            ` : `
+                              <div class="text-xs text-slate-500 dark:text-slate-400">일일문제 제출 기록이 있어 문제은행에서는 다시 제출할 수 없습니다.</div>
+                            `}
                           </div>
                         `;
                       }
@@ -5140,8 +5204,8 @@ function doPost(e) {
           const prob = state.problems.find(p => p.id === probId);
           const user = getCurrentUserObj();
           if (!prob || !user) return;
-          if (getDailyCorrectSubmissionForCurrentUser(probId)) {
-            showToast('일일문제에서 이미 정답을 맞혀 다시 풀 수 없습니다.', 'warning');
+          if (getDailySubmissionForCurrentUser(probId)) {
+            showToast('일일문제에서 이미 제출한 문제는 문제은행에서 다시 제출할 수 없습니다.', 'warning');
             return;
           }
           const prev = getUserBankProgress(probId);
@@ -5208,8 +5272,8 @@ function doPost(e) {
           const prob = state.problems.find(p => p.id === probId);
           const user = getCurrentUserObj();
           if (!prob || !user) return;
-          if (getDailyCorrectSubmissionForCurrentUser(probId)) {
-            showToast('일일문제에서 이미 정답을 맞혀 다시 풀 수 없습니다.', 'warning');
+          if (getDailySubmissionForCurrentUser(probId)) {
+            showToast('일일문제에서 이미 제출한 문제는 문제은행에서 다시 제출할 수 없습니다.', 'warning');
             return;
           }
           if (getUserBankProgress(probId)) {
