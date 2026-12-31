@@ -3004,9 +3004,15 @@ function doPost(e) {
                     </span>
                     <span class="font-semibold text-slate-600 dark:text-slate-300">시도 횟수: ${myAttempts}/2회</span>
                   </div>
+                  ${mySub.imageData ? `
                   <div class="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2">
                     <img src="${mySub.imageData}" alt="내 풀이" class="max-h-72 mx-auto rounded-xl cursor-pointer object-contain" id="preview-my-sub-img" />
                   </div>
+                  ` : `
+                  <div class="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-400 text-center">
+                    첨부한 풀이 사진 없음
+                  </div>
+                  `}
                   ${mySub.submittedAnswer ? `
                     <div class="px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex items-center justify-between">
                       <span class="font-semibold text-slate-500 dark:text-slate-400">제출한 답안</span>
@@ -3059,7 +3065,7 @@ function doPost(e) {
                 <div class="space-y-4">
                   <label class="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-brand-400 dark:hover:border-brand-500 rounded-2xl p-6 cursor-pointer transition bg-slate-50/70 dark:bg-slate-800/40">
                     <i data-lucide="upload-cloud" class="w-8 h-8 text-slate-400 mb-2"></i>
-                    <span class="text-sm font-semibold text-slate-700 dark:text-slate-200">풀이 사진 업로드 또는 촬영</span>
+                    <span class="text-sm font-semibold text-slate-700 dark:text-slate-200">풀이 사진 업로드 또는 촬영 (선택)</span>
                     <span class="text-xs text-slate-400 mt-1">JPG, PNG 등 이미지 파일</span>
                     <input id="sub-file-input" type="file" accept="image/*" class="hidden" />
                   </label>
@@ -3071,7 +3077,7 @@ function doPost(e) {
                   <div class="space-y-1.5">
                     <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">
                       정답 입력 <span class="text-rose-500">*</span>
-                      <span class="font-normal text-slate-400 ml-1">(풀이 사진과 정답을 모두 제출하면 자동 채점됩니다)</span>
+                      <span class="font-normal text-slate-400 ml-1">(정답만 입력해도 자동 채점됩니다 · 사진은 선택)</span>
                     </label>
                     ${daily.questionType === 'multiple' ? `
                       <div class="grid grid-cols-5 gap-2">
@@ -3087,12 +3093,8 @@ function doPost(e) {
                   </div>
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="text-[11px] text-slate-400">
-                      ${(!ui.pendingSubmissionImage && !(ui.pendingSubmissionAnswer || '').trim())
-                        ? '풀이 사진과 정답을 모두 입력해 주세요.'
-                        : !ui.pendingSubmissionImage
-                        ? '풀이 사진을 업로드해 주세요.'
-                        : !(ui.pendingSubmissionAnswer || '').trim()
-                        ? '정답을 입력해 주세요.'
+                      ${!(ui.pendingSubmissionAnswer || '').trim()
+                        ? '정답을 입력해 주세요. (풀이 사진은 선택)'
                         : '자동 채점 준비 완료!'}
                     </span>
                     <div class="flex gap-2">
@@ -3101,7 +3103,7 @@ function doPost(e) {
                           취소
                         </button>
                       ` : ''}
-                      <button id="submit-sub-btn" class="px-5 py-2.5 rounded-xl text-sm font-semibold bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition disabled:opacity-40" ${(ui.pendingSubmissionImage && (ui.pendingSubmissionAnswer || '').trim()) ? '' : 'disabled'}>
+                      <button id="submit-sub-btn" class="px-5 py-2.5 rounded-xl text-sm font-semibold bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition disabled:opacity-40" ${(ui.pendingSubmissionAnswer || '').trim() ? '' : 'disabled'}>
                         ${ui.retryingSubmission ? '2차 제출 및 자동 채점' : ui.editingSubmission ? '수정 및 자동 채점' : '풀이·정답 제출 (자동 채점)'}
                       </button>
                     </div>
@@ -4967,7 +4969,7 @@ function doPost(e) {
         subAnsInput.oninput = (e) => {
           ui.pendingSubmissionAnswer = e.target.value;
           const btn = document.getElementById('submit-sub-btn');
-          if (btn) btn.disabled = !(ui.pendingSubmissionImage && ui.pendingSubmissionAnswer.trim());
+          if (btn) btn.disabled = !ui.pendingSubmissionAnswer.trim();
         };
       }
       document.querySelectorAll('[data-daily-mc-pick]').forEach(btn => {
@@ -4983,8 +4985,8 @@ function doPost(e) {
           const daily = getDailyProblem();
           const ansVal = (ui.pendingSubmissionAnswer || '').trim();
           if (!daily) return;
-          if (!ui.pendingSubmissionImage || !ansVal) {
-            showToast('풀이 사진과 정답을 모두 제출해야 자동 채점이 됩니다.', 'warning');
+          if (!ansVal) {
+            showToast('정답을 입력해 주세요.', 'warning');
             return;
           }
           const existing = state.submissions.find(s => s.problemId === daily.id && s.userName === state.currentUser);
@@ -4999,7 +5001,7 @@ function doPost(e) {
             : 1;
 
           if (existing) {
-            existing.imageData = ui.pendingSubmissionImage;
+            existing.imageData = ui.pendingSubmissionImage || '';
             existing.submittedAnswer = ansVal;
             existing.submittedAt = nowIso;
             existing.attempts = nextAttempts;
@@ -5011,7 +5013,7 @@ function doPost(e) {
               id: 'sub-' + Date.now(),
               problemId: daily.id,
               userName: state.currentUser,
-              imageData: ui.pendingSubmissionImage,
+              imageData: ui.pendingSubmissionImage || '',
               submittedAnswer: ansVal,
               submittedAt: nowIso,
               status: isCorrect ? '정답' : '오답',
