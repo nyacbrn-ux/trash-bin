@@ -67,7 +67,7 @@
     // =========================================================================
     const STORAGE_KEY = 'math_room_state_v3';
     const SECRET_PASSED_KEY = 'math_room_secret_passed_v1';
-    const DEFAULT_SHEET_URL = '';
+    const DEFAULT_SHEET_URL = 'https://script.google.com/macros/s/AKfycbxfSZaJlrzeQghPoDdJeOK2KjiKDOE9aGKCO6ZKX5iKaNk7KHG50QkkFY0jzqkI-dg8/exec';
 
     const UNITS = [
       '공통수학1',
@@ -1176,7 +1176,7 @@
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object') {
-            if (typeof parsed.sheetWebhookUrl !== 'string') parsed.sheetWebhookUrl = DEFAULT_SHEET_URL;
+            if (!parsed.sheetWebhookUrl || typeof parsed.sheetWebhookUrl !== 'string') parsed.sheetWebhookUrl = DEFAULT_SHEET_URL;
             if (!parsed.bankProgress || typeof parsed.bankProgress !== 'object') parsed.bankProgress = {};
             return parsed;
           }
@@ -1458,16 +1458,21 @@ function writeSubmissionSheet_(submissions) {
   const sh = getSheet_('풀이내역');
   sh.clearContents();
   sh.appendRow(['문제ID', '이름', '상태', '부여점수', '제출시각', '풀이사진URL']);
-  (submissions || []).forEach(sub => {
-    sh.appendRow([
+  const rows = (submissions || []).map(sub => {
+    const img = String(sub.imageData || '');
+    const safeImg = img.length > 45000 ? '(용량 초과로 드라이브 미변환 이미지 생략)' : img;
+    return [
       sub.problemId || '',
       sub.userName || '',
       sub.status || '채점 대기',
       sub.awardedPoints || 0,
       sub.submittedAt || '',
-      sub.imageData || ''
-    ]);
+      safeImg
+    ];
   });
+  if (rows.length > 0) {
+    sh.getRange(2, 1, rows.length, 6).setValues(rows);
+  }
 }
 
 function writeSimpleLogSheet_(sheetName, headers, list, rowFn) {
@@ -1480,17 +1485,32 @@ function writeSimpleLogSheet_(sheetName, headers, list, rowFn) {
   }
 }
 
-function doGet() {
-  const db = getSheet_('DB_JSON');
-  const raw = readChunkedJson_(db);
-  const out = raw ? raw : JSON.stringify({ empty: true });
+function jsonResponse_(obj) {
+  const out = typeof obj === 'string' ? obj : JSON.stringify(obj);
   return ContentService.createTextOutput(out).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doGet() {
+  try {
+    const db = getSheet_('DB_JSON');
+    const raw = readChunkedJson_(db);
+    return jsonResponse_(raw ? raw : { empty: true });
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: 'doGet 오류: ' + String(err && err.message ? err.message : err) });
+  }
 }
 
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
   try {
+    lock.waitLock(15000);
+  } catch (lockErr) {
+    return jsonResponse_({ ok: false, error: '동시 요청 대기 시간 초과. 잠시 후 다시 시도해 주세요.' });
+  }
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      return jsonResponse_({ ok: false, error: '요청 데이터(postData)가 비어 있습니다.' });
+    }
     const payload = JSON.parse(e.postData.contents);
     const db = getSheet_('DB_JSON');
     if (payload.type === 'full_sync' && payload.state) {
@@ -1563,15 +1583,17 @@ function doPost(e) {
         });
       }
       writeChunkedJson_(db, JSON.stringify(nextState));
-      writeMemberSheet_(nextState.users, payload.plainPwUpdate || null);
-      writeSubmissionSheet_(nextState.submissions);
-      writeSimpleLogSheet_('셧다운로그', ['일시', '실행자', '작업'], nextState.shutdownLogs, r => [r.timestamp || '', r.userName || '', r.action || '']);
-      writeSimpleLogSheet_('문제은행풀이로그', ['일시', '이름', '문제ID', '문제제목', '유형', '제출답안', '결과', '부여점수'], nextState.bankAttemptLogs, r => [r.timestamp || '', r.userName || '', r.problemId || '', r.problemTitle || '', r.questionType || '', r.submittedAnswer || '', r.result || '', r.awardedPoints || 0]);
-      writeSimpleLogSheet_('점수변동로그', ['일시', '이름', '기간', '변동점수', '사유', '변경후점수'], nextState.scoreLogs, r => [r.timestamp || '', r.userName || '', r.period || '', r.delta || 0, r.reason || '', r.afterScore || 0]);
-      writeSimpleLogSheet_('접속로그', ['일시', '이름', '활동'], nextState.accessLogs, r => [r.timestamp || '', r.userName || '', r.action || '']);
-      return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+      try { writeMemberSheet_(nextState.users, payload.plainPwUpdate || null); } catch (ignore) {}
+      try { writeSubmissionSheet_(nextState.submissions); } catch (ignore) {}
+      try { writeSimpleLogSheet_('셧다운로그', ['일시', '실행자', '작업'], nextState.shutdownLogs, r => [r.timestamp || '', r.userName || '', r.action || '']); } catch (ignore) {}
+      try { writeSimpleLogSheet_('문제은행풀이로그', ['일시', '이름', '문제ID', '문제제목', '유형', '제출답안', '결과', '부여점수'], nextState.bankAttemptLogs, r => [r.timestamp || '', r.userName || '', r.problemId || '', r.problemTitle || '', r.questionType || '', r.submittedAnswer || '', r.result || '', r.awardedPoints || 0]); } catch (ignore) {}
+      try { writeSimpleLogSheet_('점수변동로그', ['일시', '이름', '기간', '변동점수', '사유', '변경후점수'], nextState.scoreLogs, r => [r.timestamp || '', r.userName || '', r.period || '', r.delta || 0, r.reason || '', r.afterScore || 0]); } catch (ignore) {}
+      try { writeSimpleLogSheet_('접속로그', ['일시', '이름', '활동'], nextState.accessLogs, r => [r.timestamp || '', r.userName || '', r.action || '']); } catch (ignore) {}
+      return jsonResponse_({ ok: true });
     }
-    return ContentService.createTextOutput(JSON.stringify({ ok: false })).setMimeType(ContentService.MimeType.JSON);
+    return jsonResponse_({ ok: false, error: '지원하지 않는 요청 type입니다.' });
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: 'doPost 오류: ' + String(err && err.message ? err.message : err) });
   } finally {
     lock.releaseLock();
   }
@@ -2309,7 +2331,7 @@ function doPost(e) {
           if (!silent) showToast('구글 시트에 전체 데이터를 저장했습니다!', 'success');
           return true;
         }
-        throw new Error('서버 응답이 올바르지 않습니다. 새 버전으로 다시 배포해 주세요.');
+        throw new Error((json && json.error) ? json.error : '서버 응답이 올바르지 않습니다. 새 버전으로 다시 배포해 주세요.');
       } catch (e) {
         // Fallback info message
         const msg = '업로드 실패: ' + (e.message || '배포 권한("모든 사용자")과 URL(/exec)을 확인해 주세요.');
