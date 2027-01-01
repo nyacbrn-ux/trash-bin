@@ -1186,14 +1186,31 @@
     }
 
     let _lastStorageWarnAt = 0;
+    function stripLargeDataUrisForCache(obj) {
+      return JSON.stringify(obj, (k, v) => {
+        if (typeof v === 'string' && v.startsWith('data:') && v.length > 50000) {
+          return '';
+        }
+        return v;
+      });
+    }
     function saveState() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       } catch (e) {
-        const now = Date.now();
-        if (now - _lastStorageWarnAt > 5000 && typeof showToast === 'function') {
-          _lastStorageWarnAt = now;
-          showToast('브라우저 저장 공간(약 5MB)이 가득 찼습니다. 구글 시트 동기화 후 오래된 첨부 이미지를 정리해 주세요.', 'error');
+        try {
+          localStorage.setItem(STORAGE_KEY, stripLargeDataUrisForCache(state));
+          const now = Date.now();
+          if (now - _lastStorageWarnAt > 30000 && typeof showToast === 'function') {
+            _lastStorageWarnAt = now;
+            showToast('첨부 파일 용량이 커서 기기에는 문제·링크 위주로만 저장했습니다. 시트에 업로드하면 Drive에 저장됩니다.', 'info');
+          }
+        } catch (e2) {
+          const now = Date.now();
+          if (now - _lastStorageWarnAt > 15000 && typeof showToast === 'function') {
+            _lastStorageWarnAt = now;
+            showToast('브라우저 저장 공간(약 5MB)이 가득 찼습니다. 시트에 업로드 후 사이트 캐시를 비워 주세요.', 'error');
+          }
         }
       }
     }
