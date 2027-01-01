@@ -1470,6 +1470,42 @@ function savePdfToDrive_(dataUrl, fileName) {
   }
 }
 
+function mergeById_(prevArr, nextArr) {
+  const prev = Array.isArray(prevArr) ? prevArr : [];
+  const next = Array.isArray(nextArr) ? nextArr : [];
+  const seen = {};
+  const out = [];
+  next.forEach(item => {
+    if (item && item.id) seen[item.id] = true;
+    out.push(item);
+  });
+  prev.forEach(item => {
+    if (item && item.id && !seen[item.id]) {
+      seen[item.id] = true;
+      out.push(item);
+    }
+  });
+  return out;
+}
+
+function mergeUsers_(prevArr, nextArr) {
+  const prev = Array.isArray(prevArr) ? prevArr : [];
+  const next = Array.isArray(nextArr) ? nextArr : [];
+  const seen = {};
+  const out = [];
+  next.forEach(u => {
+    if (u && u.name) seen[u.name] = true;
+    out.push(u);
+  });
+  prev.forEach(u => {
+    if (u && u.name && !seen[u.name]) {
+      seen[u.name] = true;
+      out.push(u);
+    }
+  });
+  return out;
+}
+
 function writeChunkedJson_(sheet, jsonStr) {
   sheet.clearContents();
   const CHUNK_SIZE = 45000;
@@ -1668,6 +1704,19 @@ function doPost(e) {
           });
           return Object.assign({}, room, { messages: msgs });
         });
+      }
+      if (!payload.forceOverwrite) {
+        try {
+          const prevRaw = readChunkedJson_(db);
+          if (prevRaw) {
+            const prevState = JSON.parse(prevRaw);
+            if (prevState && typeof prevState === 'object') {
+              nextState.problems = mergeById_(prevState.problems, nextState.problems);
+              nextState.pastExams = mergeById_(prevState.pastExams, nextState.pastExams);
+              nextState.users = mergeUsers_(prevState.users, nextState.users);
+            }
+          }
+        } catch (mergeErr) {}
       }
       writeChunkedJson_(db, JSON.stringify(nextState));
       try { writeMemberSheet_(nextState.users, payload.plainPwUpdate || null); } catch (ignore) {}
@@ -2362,11 +2411,13 @@ function doPost(e) {
           throw new Error('JSON 응답이 아닙니다. 배포 시 액세스 권한을 "모든 사용자"로 설정했는지 확인해 주세요.');
         }
         if (data && !data.empty && Array.isArray(data.users)) {
-          if (silent && Array.isArray(data.problems) && Array.isArray(state.problems) && data.problems.length < state.problems.length) {
-            const remoteMs = data.syncedAt ? new Date(data.syncedAt).getTime() : 0;
-            const localMs = state.syncedAt ? new Date(state.syncedAt).getTime() : 0;
-            if (!remoteMs || localMs > remoteMs) {
-              setSyncStatus(`보호됨: 로컬 문제(${state.problems.length}개)가 시트(${data.problems.length}개)보다 최신이라 자동 덮어쓰기를 막았습니다.`, 'info');
+          if (silent) {
+            const localProbs = Array.isArray(state.problems) ? state.problems.length : 0;
+            const remoteProbs = Array.isArray(data.problems) ? data.problems.length : 0;
+            const localExams = Array.isArray(state.pastExams) ? state.pastExams.length : 0;
+            const remoteExams = Array.isArray(data.pastExams) ? data.pastExams.length : 0;
+            if (remoteProbs < localProbs || remoteExams < localExams) {
+              setSyncStatus(`보호됨: 로컬(문제 ${localProbs}개·기출 ${localExams}개)이 시트(문제 ${remoteProbs}개·기출 ${remoteExams}개)보다 많아 자동 덮어쓰기를 막았습니다.`, 'info');
               return false;
             }
           }
@@ -2416,7 +2467,7 @@ function doPost(e) {
       }
     }
 
-    async function pushSharedStateToSheet(silent = true, plainPwUpdate = null) {
+    async function pushSharedStateToSheet(silent = true, plainPwUpdate = null, forceOverwrite = false) {
       const url = getConfiguredSheetUrl();
       const err = validateSheetWebAppUrl(url);
       if (err) {
@@ -2440,7 +2491,8 @@ function doPost(e) {
           body: JSON.stringify({
             type: 'full_sync',
             state: getSharedStatePayload(),
-            plainPwUpdate: plainPwUpdate || undefined
+            plainPwUpdate: plainPwUpdate || undefined,
+            forceOverwrite: !!forceOverwrite
           })
         });
         if (!res.ok) throw new Error('HTTP 상태 ' + res.status);
@@ -5998,7 +6050,7 @@ function doPost(e) {
                 state.dailyProblemId = null;
               }
               saveState();
-              pushSharedStateToSheet(true);
+              pushSharedStateToSheet(true, null, true);
               showToast('문제가 삭제되었습니다.', 'info');
               render();
             }
@@ -6156,7 +6208,7 @@ function doPost(e) {
             confirmText: '삭제', danger: true,
             onConfirm: () => {
               state.pastExams = (state.pastExams || []).filter(x => x.id !== id);
-              saveState(); pushSharedStateToSheet(true);
+              saveState(); pushSharedStateToSheet(true, null, true);
               showToast('내신 기출이 삭제되었습니다.', 'info'); render();
             }
           });
@@ -6646,7 +6698,7 @@ function doPost(e) {
       if (sheetPullBtn) sheetPullBtn.onclick = () => pullSharedStateFromSheet(false);
 
       const sheetPushBtn = document.getElementById('sheet-push-btn');
-      if (sheetPushBtn) sheetPushBtn.onclick = () => pushSharedStateToSheet(false);
+      if (sheetPushBtn) sheetPushBtn.onclick = () => pushSharedStateToSheet(false, null, true);
 
       // Admin security & ranking resets
 
