@@ -1769,6 +1769,15 @@ function doPost(e) {
       ) || null;
     }
 
+    function getDailyLockedSubmissionForCurrentUser(probId) {
+      const sv = getDailySubmissionForCurrentUser(probId);
+      if (!sv) return null;
+      const st = getSubmissionDisplayStatus(sv);
+      if (st === '정답') return sv;
+      if (st === '오답' && (sv.attempts || 1) >= 2) return sv;
+      return null;
+    }
+
     function getDailyCorrectSubmissionForCurrentUser(probId) {
       if (!state.currentUser || !Array.isArray(state.submissions)) return null;
       return state.submissions.find(sv =>
@@ -3374,16 +3383,15 @@ function doPost(e) {
                         <span>오늘의 문제는 <strong>'오늘의 문제'</strong> 메뉴에서 풀이 사진으로 제출해 주세요. (정답은 자정에 공개)</span>
                       </div>
                     ` : (() => {
-                      const dailyAnySub = getDailySubmissionForCurrentUser(p.id);
-                      if (dailyAnySub) {
-                        const dispSubStatus = getSubmissionDisplayStatus(dailyAnySub);
+                      const dailyLockedSub = getDailyLockedSubmissionForCurrentUser(p.id);
+                      if (dailyLockedSub) {
+                        const dispSubStatus = getSubmissionDisplayStatus(dailyLockedSub);
                         const isDailyRight = dispSubStatus === '정답';
-                        const isDailyFinalWrong = dispSubStatus === '오답' && (dailyAnySub.attempts || 1) >= 2;
                         const dailyPtText = isDailyRight
-                          ? (dailyAnySub.settled
-                            ? `일일 랭킹 +${dailyAnySub.awardedPoints || 0}점 반영`
+                          ? (dailyLockedSub.settled
+                            ? `일일 랭킹 +${dailyLockedSub.awardedPoints || 0}점 반영`
                             : '자정 정산 시 1~5등 순위 점수(5~1점) 반영')
-                          : `상태: ${dispSubStatus}`;
+                          : '일일문제 정답·해설 확인 완료';
                         const boxCls = isDailyRight
                           ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
                           : 'bg-slate-100 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700';
@@ -3394,17 +3402,13 @@ function doPost(e) {
                           <div class="p-4 rounded-xl ${boxCls} border space-y-2 fade-in">
                             <div class="flex flex-wrap items-center justify-between gap-2">
                               <span class="inline-flex items-center gap-1 text-xs font-extrabold ${titleCls}">
-                                <i data-lucide="lock" class="w-3.5 h-3.5"></i> 일일문제에서 이미 제출한 문제 (재제출 불가 · ${dailyPtText})
+                                <i data-lucide="lock" class="w-3.5 h-3.5"></i> ${isDailyRight ? '일일문제 정답 완료' : '일일문제 정답·해설 공개됨'} (문제은행 제출 불가 · ${dailyPtText})
                               </span>
-                              ${dailyAnySub.submittedAnswer ? `<span class="text-[11px] opacity-80">내 답: ${escapeHtml(dailyAnySub.submittedAnswer)}</span>` : ''}
+                              ${dailyLockedSub.submittedAnswer ? `<span class="text-[11px] opacity-80">내 답: ${escapeHtml(dailyLockedSub.submittedAnswer)}</span>` : ''}
                             </div>
-                            ${(isDailyRight || isDailyFinalWrong) ? `
-                              <div class="text-sm font-extrabold ${isDailyRight ? 'text-emerald-900 dark:text-emerald-100' : 'text-emerald-700 dark:text-emerald-300'}">정답: ${escapeHtml(p.answer)}</div>
-                              <div class="text-sm ${isDailyRight ? 'text-emerald-900 dark:text-emerald-100' : 'text-slate-700 dark:text-slate-200'} leading-relaxed whitespace-pre-line">${escapeHtml(p.explanation || '등록된 해설이 없습니다.')}</div>
-                              ${renderExplanationAttachment(p)}
-                            ` : `
-                              <div class="text-xs text-slate-500 dark:text-slate-400">일일문제 제출 기록이 있어 문제은행에서는 다시 제출할 수 없습니다.</div>
-                            `}
+                            <div class="text-sm font-extrabold ${isDailyRight ? 'text-emerald-900 dark:text-emerald-100' : 'text-emerald-700 dark:text-emerald-300'}">정답: ${escapeHtml(p.answer)}</div>
+                            <div class="text-sm ${isDailyRight ? 'text-emerald-900 dark:text-emerald-100' : 'text-slate-700 dark:text-slate-200'} leading-relaxed whitespace-pre-line">${escapeHtml(p.explanation || '등록된 해설이 없습니다.')}</div>
+                            ${renderExplanationAttachment(p)}
                           </div>
                         `;
                       }
@@ -5221,8 +5225,8 @@ function doPost(e) {
           const prob = state.problems.find(p => p.id === probId);
           const user = getCurrentUserObj();
           if (!prob || !user) return;
-          if (getDailySubmissionForCurrentUser(probId)) {
-            showToast('일일문제에서 이미 제출한 문제는 문제은행에서 다시 제출할 수 없습니다.', 'warning');
+          if (getDailyLockedSubmissionForCurrentUser(probId)) {
+            showToast('일일문제에서 이미 정답을 맞혔거나 정답·해설을 확인한 문제는 문제은행에서 제출할 수 없습니다.', 'warning');
             return;
           }
           const prev = getUserBankProgress(probId);
@@ -5240,8 +5244,7 @@ function doPost(e) {
           const nextAttempts = (prev?.attempts || 0) + 1;
           const isRight = normalizeAnswer(picked) === normalizeAnswer(prob.answer);
           if (isRight) {
-            const isDailyProb = isDailyAssignedProblem(prob);
-            const pts = isDailyProb ? 0 : getPointsForDifficulty(prob.difficulty, prob);
+            const pts = getPointsForDifficulty(prob.difficulty, prob);
             state.bankProgress[user.name][probId] = {
               status: 'correct', locked: true, attempts: nextAttempts,
               lastAnswer: picked + '번', awardedPoints: pts, at: new Date().toISOString()
@@ -5258,7 +5261,7 @@ function doPost(e) {
             recordBankAttemptLog({ userName: user.name, problemId: prob.id, problemTitle: prob.title, questionType: 'multiple', submittedAnswer: picked + '번', result: '정답', awardedPoints: pts });
             delete ui.bankMcSelections[probId];
             saveState(); pushSharedStateToSheet(true);
-            showToast(isDailyProb ? '정답입니다! (일일문제는 1~5등 순위 점수만 부여됩니다)' : (pts > 0 ? `정답입니다! 주간·월간 랭킹에 +${pts}점이 반영되었습니다.` : '정답입니다! (점수 미부여 문제)'), 'success');
+            showToast(pts > 0 ? `정답입니다! 주간·월간 랭킹에 +${pts}점이 반영되었습니다.` : '정답입니다! (점수 미부여 문제)', 'success');
           } else if (nextAttempts < 2) {
             state.bankProgress[user.name][probId] = {
               status: 'retry', locked: false, attempts: nextAttempts,
@@ -5289,8 +5292,8 @@ function doPost(e) {
           const prob = state.problems.find(p => p.id === probId);
           const user = getCurrentUserObj();
           if (!prob || !user) return;
-          if (getDailySubmissionForCurrentUser(probId)) {
-            showToast('일일문제에서 이미 제출한 문제는 문제은행에서 다시 제출할 수 없습니다.', 'warning');
+          if (getDailyLockedSubmissionForCurrentUser(probId)) {
+            showToast('일일문제에서 이미 정답을 맞혔거나 정답·해설을 확인한 문제는 문제은행에서 제출할 수 없습니다.', 'warning');
             return;
           }
           if (getUserBankProgress(probId)) {
@@ -5306,8 +5309,7 @@ function doPost(e) {
           if (!state.bankProgress[user.name]) state.bankProgress[user.name] = {};
 
           if (normalizeAnswer(rawAns) === normalizeAnswer(prob.answer)) {
-            const isDailyProb = isDailyAssignedProblem(prob);
-            const pts = isDailyProb ? 0 : getPointsForDifficulty(prob.difficulty, prob);
+            const pts = getPointsForDifficulty(prob.difficulty, prob);
             state.bankProgress[user.name][probId] = {
               status: 'correct',
               locked: true,
@@ -5330,7 +5332,7 @@ function doPost(e) {
             delete ui.bankInputDrafts[probId];
             saveState();
             pushSharedStateToSheet(true);
-            showToast(isDailyProb ? '정답입니다! (일일문제는 1~5등 순위 점수만 부여됩니다)' : (pts > 0 ? `정답입니다! 주간·월간 랭킹에 +${pts}점이 반영되었습니다.` : '정답입니다! (점수 미부여 문제)'), 'success');
+            showToast(pts > 0 ? `정답입니다! 주간·월간 랭킹에 +${pts}점이 반영되었습니다.` : '정답입니다! (점수 미부여 문제)', 'success');
             render();
           } else {
             recordBankAttemptLog({ userName: user.name, problemId: prob.id, problemTitle: prob.title, questionType: 'subjective', submittedAnswer: rawAns, result: '오답', awardedPoints: 0 });
